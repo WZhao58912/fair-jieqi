@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 
 export const GLYPH = {
   R_SHUAI: '帅', B_JIANG: '将',
@@ -98,14 +98,27 @@ function Piece({ cell, flipped, selected, capturable }) {
 
 // board: 10x9 of null | {state:'DARK',initial_owner} | {state:'UP',code}
 export default function ChessBoard({ board, selected, legalMoves, lastFlip, lastMove, onSquareClick, disabled }) {
+  const [scale, setScale] = useState(() => Math.min(1, (window.innerWidth - 32) / (W + 16)))
+  const outerW = W + 16
+  const outerH = H + 16
+
+  useEffect(() => {
+    const fitBoard = () => setScale(Math.min(1, (window.innerWidth - 32) / outerW))
+    fitBoard()
+    window.addEventListener('resize', fitBoard)
+    return () => window.removeEventListener('resize', fitBoard)
+  }, [outerW])
+
   const isLegal = (r, c) => legalMoves.some(([mr, mc]) => mr === r && mc === c)
   const isSelected = (r, c) => selected && selected[0] === r && selected[1] === c
   const isLastFlip = (r, c) => lastFlip && lastFlip[0] === r && lastFlip[1] === c
   const isLastMove = (r, c) => lastMove && ((lastMove.from[0] === r && lastMove.from[1] === c) || (lastMove.to[0] === r && lastMove.to[1] === c))
 
   return (
-    <div className="rounded-xl bg-[#3a2c17] p-2 shadow-2xl">
-      <div className="relative select-none" style={{ width: W, height: H }}>
+    <div className="jq-board-viewport" style={{ width: outerW * scale, height: outerH * scale }}>
+      <div style={{ width: outerW, height: outerH, transform: `scale(${scale})`, transformOrigin: 'top left' }}>
+        <div className="rounded-xl bg-[#3a2c17] p-2 shadow-2xl">
+          <div className="relative select-none" style={{ width: W, height: H }}>
         <svg width={W} height={H} className="absolute inset-0 rounded-md" style={{ background: 'linear-gradient(135deg,#e8c98a 0%,#e2bd77 50%,#ddb26b 100%)' }}>
           <rect x={6} y={6} width={W - 12} height={H - 12} fill="none" stroke={LINE} strokeWidth={2.5} />
           <GridLines />
@@ -129,6 +142,8 @@ export default function ChessBoard({ board, selected, legalMoves, lastFlip, last
             </button>
           )),
         )}
+          </div>
+        </div>
       </div>
     </div>
   )

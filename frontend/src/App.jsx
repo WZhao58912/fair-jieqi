@@ -277,6 +277,7 @@ function RealApp() {
   const [roomId, setRoomId] = useState('')
   const [joinId, setJoinId] = useState('')
   const [side, setSide] = useState(null)
+  const [mode, setMode] = useState('PVP') // PVP | AI
   const [phase, setPhase] = useState('LOBBY') // LOBBY | WAITING | SEED | PLAYING | OVER
   const [seedInput, setSeedInput] = useState(randomSeed())
   const [seedStage, setSeedStage] = useState('COMMIT') // COMMIT | REVEAL
@@ -297,6 +298,8 @@ function RealApp() {
   const [replayOpen, setReplayOpen] = useState(false)
   const sideRef = useRef(side)
   sideRef.current = side
+  const modeRef = useRef(mode)
+  modeRef.current = mode
 
   const say = (text) => setLog((l) => [text, ...l].slice(0, 30))
   const send = (msg) => ws && ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(msg))
@@ -307,10 +310,10 @@ function RealApp() {
       const m = JSON.parse(e.data)
       switch (m.type) {
         case 'ROOM_CREATED':
-          setRoomId(m.room_id); setSide(m.side); setPhase('WAITING')
-          say(`房间 ${m.room_id} 已创建，你是红方，等待对手…`); break
+          setRoomId(m.room_id); setSide(m.side); setMode(m.mode || 'PVP'); setPhase(m.mode === 'AI' ? 'SEED' : 'WAITING')
+          say(m.mode === 'AI' ? `人机房间 ${m.room_id} 已创建，你执红，AI 执黑` : `房间 ${m.room_id} 已创建，你是红方，等待对手…`); break
         case 'ROOM_JOINED':
-          setRoomId(m.room_id); setSide(m.side); say(`已加入房间 ${m.room_id}，你是黑方`); break
+          setRoomId(m.room_id); setSide(m.side); setMode(m.mode || 'PVP'); say(`已加入房间 ${m.room_id}，你是黑方`); break
         case 'OPPONENT_JOINED':
           say('对手已加入'); break
         case 'SEED_COMMIT':
@@ -323,8 +326,9 @@ function RealApp() {
           say(`${m.side === 'RED' ? '红方' : '黑方'}${m.stage === 'COMMIT' ? '种子承诺已锁定' : '种子已揭示'}`); break
         case 'GAME_START':
           setBoard(m.board); setTurn(m.turn); setCheckSide(m.check ?? null); setPhase('PLAYING')
+          setMode(m.mode || modeRef.current)
           setLastMove(null); setLastFlip(null); setCaptures([])
-          say('双方种子齐备，洗牌完成，对局开始！红方先行'); break
+          say(m.mode === 'AI' ? '种子齐备，对局开始！你执红先行，AI 会自动应手' : '双方种子齐备，洗牌完成，对局开始！红方先行'); break
         case 'LEGAL_MOVES':
           setLegalMoves(m.moves); break
         case 'MOVE_RESULT': {
@@ -333,7 +337,7 @@ function RealApp() {
           setLastFlip(m.flipped ? m.to : null)
           setLastMove({ from: m.from, to: m.to })
           if (m.captures) setCaptures(m.captures)
-          const who = m.side === 'RED' ? '红方' : '黑方'
+          const who = m.side === 'RED' ? '红方' : (modeRef.current === 'AI' ? 'AI（黑方）' : '黑方')
           let text = `${who} (${m.from}) → (${m.to})`
           if (m.flipped) text += `，翻开：${GLYPH[m.flipped]}`
           if (m.captured) text += `，吃掉 ${GLYPH[m.captured.code]}`
@@ -372,7 +376,7 @@ function RealApp() {
 
   return (
     <div className="min-h-screen p-4">
-      <header className="max-w-5xl mx-auto flex items-center justify-between mb-4">
+      <header className="max-w-5xl mx-auto flex items-center justify-between flex-wrap gap-2 mb-4">
         <h1 className="text-xl font-bold">可验证公平揭棋 <span className="text-emerald-400 text-sm font-normal">Provably Fair · No Trust Needed</span></h1>
         <nav className="space-x-2">
           <button onClick={() => setTab('game')} className={`px-3 py-1 rounded ${tab === 'game' ? 'bg-sky-700' : 'bg-slate-700'}`}>对局</button>
@@ -387,8 +391,11 @@ function RealApp() {
           <div className="space-y-3 w-72">
             {phase === 'LOBBY' && (
               <div className="rounded-xl bg-slate-800 p-4 space-y-2">
+                <button onClick={() => send({ type: 'CREATE_ROOM', vs_ai: true })} className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-500 py-2.5 font-semibold">
+                  🤖 人机对战 <span className="text-xs font-normal opacity-80">你执红 · 简单 AI</span>
+                </button>
                 <button onClick={() => send({ type: 'CREATE_ROOM' })} className="w-full rounded-lg bg-red-700 hover:bg-red-600 py-2 font-semibold">
-                  创建房间（执红先行）
+                  创建双人房间（执红先行）
                 </button>
                 <div className="flex gap-2">
                   <input value={joinId} onChange={(e) => setJoinId(e.target.value)} placeholder="房间号"
@@ -427,7 +434,7 @@ function RealApp() {
                       disabled={seedLocked || !seedInput}
                       className="flex-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 py-1.5 font-semibold"
                     >
-                      {seedLocked ? '🔒 承诺已锁定，等待对方…' : '① 锁定种子承诺'}
+                      {seedLocked ? (mode === 'AI' ? '🔒 承诺已锁定，AI 已准备就绪' : '🔒 承诺已锁定，等待对方…') : '① 锁定种子承诺'}
                     </button>
                   </div>
                 ) : (
@@ -440,7 +447,7 @@ function RealApp() {
                       disabled={seedRevealed}
                       className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 py-1.5 font-semibold"
                     >
-                      {seedRevealed ? '✓ 已揭示，等待对方…' : '② 揭示种子明文'}
+                      {seedRevealed ? (mode === 'AI' ? '✓ 已揭示，正在开局…' : '✓ 已揭示，等待对方…') : '② 揭示种子明文'}
                     </button>
                   </div>
                 )}
@@ -449,9 +456,17 @@ function RealApp() {
 
             {(phase === 'PLAYING' || phase === 'OVER') && (
               <div className="rounded-xl bg-slate-800 p-4 text-sm space-y-2">
-                <div>你执 <b className={side === 'RED' ? 'text-red-400' : 'text-slate-300'}>{side === 'RED' ? '红' : '黑'}</b></div>
+                <div className="flex items-center justify-between gap-2">
+                  <span>你执 <b className={side === 'RED' ? 'text-red-400' : 'text-slate-300'}>{side === 'RED' ? '红' : '黑'}</b></span>
+                  {mode === 'AI' && <span className="rounded bg-emerald-900/70 px-2 py-0.5 text-xs text-emerald-300">🤖 简单 AI</span>}
+                </div>
                 {phase === 'PLAYING' && (
-                  <div>当前行棋：<b className={turn === 'RED' ? 'text-red-400' : 'text-slate-200'}>{turn === 'RED' ? '红方' : '黑方'}</b>{turn === side ? '（轮到你了）' : ''}</div>
+                  <div>当前行棋：<b className={turn === 'RED' ? 'text-red-400' : 'text-slate-200'}>{turn === 'RED' ? '红方' : (mode === 'AI' ? 'AI（黑方）' : '黑方')}</b>{turn === side ? '（轮到你了）' : ''}</div>
+                )}
+                {phase === 'PLAYING' && mode === 'AI' && turn !== side && (
+                  <div className="rounded-lg bg-emerald-900/40 border border-emerald-700 px-3 py-2 text-center text-emerald-300 animate-pulse">
+                    AI 正在思考，随后自动应手…
+                  </div>
                 )}
                 {phase === 'PLAYING' && checkSide && (
                   <div className={`rounded-lg px-3 py-2 font-bold text-center animate-pulse ${checkSide === side ? 'bg-red-700 text-white' : 'bg-amber-600 text-white'}`}>
@@ -492,10 +507,10 @@ function RealApp() {
                 lastFlip={lastFlip}
                 lastMove={lastMove}
                 onSquareClick={onSquareClick}
-                disabled={phase !== 'PLAYING'}
+                disabled={phase !== 'PLAYING' || (mode === 'AI' && turn !== side)}
               />
             ) : (
-              <div className="w-[532px] h-[592px] rounded-xl bg-slate-800 flex items-center justify-center text-slate-500">
+              <div className="rounded-xl bg-slate-800 flex items-center justify-center text-slate-500" style={{ width: 'min(532px, calc(100vw - 32px))', height: 592 }}>
                 棋盘将在对局开始后显示
               </div>
             )}

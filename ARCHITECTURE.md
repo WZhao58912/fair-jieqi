@@ -31,10 +31,13 @@ fair-jieqi/
 │   │   ├── core/fair.py         # 承诺方案 + SHA-256 哈希链 Fisher-Yates + 局后验证
 │   │   ├── game/board.py        # 10x9 棋盘、30 暗棋位映射、public_state() 脱敏序列化
 │   │   ├── game/engine.py       # 揭棋规则引擎（盲走/翻开/易主/相仕过河/胜负）
-│   │   └── ws/manager.py        # 房间匹配、LOBBY→SEED_COMMIT→SEED_REVEAL→PLAYING→GAME_OVER、广播
+│   │   ├── game/ai.py           # 只用公开信息的简单启发式 AI（暗子池期望值 + 同分随机）
+│   │   └── ws/manager.py        # 房间/人机状态机、AI 自动应手、信息隔离与广播
 │   └── tests/
 │       ├── test_fair.py         # 洗牌确定性、置换完整性、防篡改、共享向量
 │       ├── test_engine.py       # 盲走规则、翻开易主、揭棋特权、吃王/困毙
+│       ├── test_ai.py           # 公开信息池、启发式优先级、同视图异布局决策一致
+│       ├── test_ai_room.py      # 人机种子流、自动应手、断线清理与双人回归
 │       ├── test_vectors.json    # 跨语言共享测试向量（Python 生成，JS 复算）
 │       ├── generate_vectors.py  # 重新生成向量
 │       └── e2e_smoke.py         # 双客户端 WebSocket 全流程冒烟
@@ -65,6 +68,7 @@ fair-jieqi/
 2. `Board.public_state()` 是客户端棋盘数据的**唯一**出口，暗子字段不含 `code`。
 3. 洗牌输入完全由"已承诺的 server_seed + 双方种子"决定，任何一方事后都无法替换；任何一方提交承诺时都无法预测布局（防磨种子）。
 4. 布局前 15 子恒为红、后 15 子恒为黑（`test_shuffle_never_crosses_colors` 锁定）——棋子颜色永不改变。
+5. 人机模式中 AI 执黑，其种子由服务端生成并自动完成承诺/揭示；AI 决策只获得 `public_state()`、公开失子记录与合法坐标，真实 `Board.grid` 和暗子 `Piece.code` 不会进入 `game/ai.py`。AI 任务带局面版本校验，走子仍由 `JieqiEngine.apply_move()` 最终裁决。
 
 ## 规则引擎设计要点
 
