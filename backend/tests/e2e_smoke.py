@@ -112,9 +112,37 @@ async def scenario_seed_abort():
         print("  scenario 2 (reveal-timeout forfeit): OK")
 
 
+async def scenario_ai_game():
+    async with websockets.connect(URL) as red:
+        await red.send(json.dumps({"type": "CREATE_ROOM", "vs_ai": True}))
+        created = await recv_until(red, "ROOM_CREATED")
+        assert created["mode"] == "AI"
+        commit = await recv_until(red, "SEED_COMMIT")
+        assert "server_seed" not in commit
+
+        await red.send(json.dumps({"type": "SUBMIT_SEED_COMMIT", "seed_hash": sha("e2e-human-ai-seed")}))
+        reveal = await recv_until(red, "SEED_REVEAL_BEGIN")
+        assert reveal["p1_seed_hash"] == sha("e2e-human-ai-seed")
+        assert reveal["p2_seed_hash"]
+        await red.send(json.dumps({"type": "SUBMIT_SEED", "seed": "e2e-human-ai-seed"}))
+        start = await recv_until(red, "GAME_START")
+        assert start["mode"] == "AI"
+
+        await red.send(json.dumps({"type": "MOVE", "from": [3, 0], "to": [4, 0]}))
+        human_move = await recv_until(red, "MOVE_RESULT")
+        assert human_move["side"] == "RED"
+        ai_move = await recv_until(red, "MOVE_RESULT")
+        assert ai_move["side"] == "BLACK"
+        assert ai_move["turn"] == "RED"
+        dark_cells = [c for row in ai_move["board"] for c in row if c and c["state"] == "DARK"]
+        assert all(set(c) == {"state", "initial_owner"} for c in dark_cells), "AI leaked identities!"
+        print(f"  scenario 3 (AI automatic reply): OK, AI={ai_move['from']} -> {ai_move['to']}")
+
+
 async def main():
     await scenario_full_game()
     await scenario_seed_abort()
+    await scenario_ai_game()
     print("ALL E2E CHECKS PASSED")
 
 

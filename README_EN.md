@@ -2,7 +2,7 @@
 
 English | **[中文](README.md)**
 
-A web-based two-player Jieqi (Dark Chess, a Xiangqi variant) platform. The core pitch: **fairness without trusting the server** — a cryptographic commitment scheme, three-party entropy, and a cross-language deterministic shuffle let anyone independently re-verify the entire deal in their own browser after the game.
+A web-based Jieqi (Dark Chess, a Xiangqi variant) platform with both two-player and simple-AI games. The core pitch: **fairness without trusting the server** — a cryptographic commitment scheme, three-party entropy, and a cross-language deterministic shuffle let anyone independently re-verify the entire deal in their own browser after the game.
 
 ![Game board](docs/images/board-preview.png)
 
@@ -22,7 +22,7 @@ A web-based two-player Jieqi (Dark Chess, a Xiangqi variant) platform. The core 
 | Seed protocol | Server + both players **all commit-reveal**; refusing to reveal in time forfeits | None | None |
 | Dark-piece secrecy | True identities never leave the server; memory-reading cheats get nothing | Opaque | Often sent in plaintext or sniffable |
 | Verification | Browser-local verifier + full game replay, no trust in the client either | None | None |
-| Tech stack | FastAPI + React, 35 unit tests + dual-scenario e2e | Closed source | Varies |
+| Tech stack | FastAPI + React, 44 unit tests + three-scenario e2e | Closed source | Varies |
 
 > To our knowledge, this is **the first open-source project to bring Provably Fair mechanics to Jieqi** — a mechanism previously found mainly in crypto gambling. This project goes one step further than the mainstream industry pattern by making player seeds commit-reveal as well.
 
@@ -61,6 +61,12 @@ Step 5  Verification    Post-game the server_seed is revealed; anyone recomputes
 - **Check and forced resolution**: an attacked king means check, prominently displayed; any move that leaves your own king in check (or walks into one) is rejected by the server.
 - **Winning**: capturing the marshal/general, checkmate, or stalemate (no legal move) all win.
 
+## Playing the simple AI
+
+- Choose “Human vs AI” in the lobby: you play Red and move first; the AI plays Black and replies automatically.
+- The chooser receives only the public board, public capture history, and legal moves produced by the rule engine — **never hidden piece identities**. Capturing a dark piece is valued by the expected material left in the public unknown pool; known captures take priority, with seeded tie-breaking.
+- The server-generated AI seed follows the same commit-reveal and three-seed shuffle protocol, so post-game verification still works. This is a fast, deterministic baseline, not a deep-search or high-strength engine.
+
 ## Run locally
 
 ```bash
@@ -76,16 +82,16 @@ npm install
 npm run dev        # http://localhost:7100, /ws proxied to :8000
 ```
 
-Open two browser windows: one "creates a room", the other joins with the room code; both lock and reveal their seeds, and the game begins.
+For a solo game, choose “Human vs AI”. For two-player games, open two browser windows: one creates a room, the other joins with the room code; both lock and reveal their seeds, and the game begins.
 
 ## Tests & verification
 
 ```bash
-# Unit tests (35: shuffle consistency/tamper-resistance + all Jieqi rules & check adjudication)
+# Unit tests (44: fair shuffle, Jieqi rules, public-information AI, AI/PVP rooms)
 cd backend && pytest -q
 
-# End-to-end smoke (two scenarios: normal commit-reveal flow + reveal-timeout forfeit)
-JIEQI_REVEAL_TIMEOUT=3 uvicorn app.main:app --port 8000 &
+# End-to-end smoke (PVP commit-reveal + reveal-timeout forfeit + AI automatic reply)
+JIEQI_REVEAL_TIMEOUT=3 JIEQI_AI_MOVE_DELAY=0.05 uvicorn app.main:app --port 8000 &
 python tests/e2e_smoke.py
 
 # Cross-language consistency (JS shuffle vs. Python-generated shared vectors)

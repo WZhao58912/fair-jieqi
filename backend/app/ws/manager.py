@@ -30,7 +30,8 @@ from typing import Dict, List, Optional
 from fastapi import WebSocket
 
 from ..core.fair import commit_seed, deterministic_shuffle, generate_server_seed
-from ..game.board import ALL_DARK_SLOTS, BLACK, RED, Board
+from ..game.ai import choose_move
+from ..game.board import ALL_DARK_SLOTS, BLACK, COLS, RED, ROWS, Board
 from ..game.engine import JieqiEngine
 
 LOBBY, SEED_COMMIT, SEED_REVEAL, PLAYING, GAME_OVER = (
@@ -41,6 +42,7 @@ SIDES = (RED, BLACK)
 # Seconds a player has to reveal their seed after both commitments are in.
 # Configurable for tests: JIEQI_REVEAL_TIMEOUT=3
 REVEAL_TIMEOUT = float(os.environ.get("JIEQI_REVEAL_TIMEOUT", "60"))
+AI_MOVE_DELAY = float(os.environ.get("JIEQI_AI_MOVE_DELAY", "0.35"))
 
 
 def _valid_hash(value: str) -> bool:
@@ -54,16 +56,19 @@ def _valid_hash(value: str) -> bool:
 
 
 class Player:
-    def __init__(self, ws: WebSocket, side: str):
+    def __init__(self, ws: Optional[WebSocket], side: str, is_ai: bool = False):
         self.ws = ws
         self.side = side
+        self.is_ai = is_ai
         self.seed_hash: Optional[str] = None  # commitment (SHA-256 of the seed)
         self.seed: Optional[str] = None       # revealed plaintext
 
 
 class Room:
-    def __init__(self, room_id: str):
+    def __init__(self, room_id: str, vs_ai: bool = False):
         self.id = room_id
+        self.vs_ai = vs_ai
+        self.ai_side = BLACK if vs_ai else None
         self.state = LOBBY
         self.players: Dict[str, Player] = {}
         self.server_seed: Optional[str] = None
@@ -73,15 +78,22 @@ class Room:
         self.captures: List[str] = []  # piece codes in capture order, for the lost-pieces panel
         self.moves: List[dict] = []    # full move history, revealed at game over for replay
         self.reveal_timer: Optional[asyncio.Task] = None
+        self.ai_task: Optional[asyncio.Task] = None
+        self.position_version = 0
+
+    @property
+    def mode(self) -> str:
+        return "AI" if self.vs_ai else "PVP"
 
     # -- helpers ------------------------------------------------------------
     async def broadcast(self, message: dict) -> None:
         for player in list(self.players.values()):
-            await player.ws.send_text(json.dumps(message, ensure_ascii=False))
+            if player.ws is not None:
+                await player.ws.send_text(json.dumps(message, ensure_ascii=False))
 
     async def send(self, side: str, message: dict) -> None:
         player = self.players.get(side)
-        if player:
+        if player and player.ws is not None:
             await player.ws.send_text(json.dumps(message, ensure_ascii=False))
 
     def public_board(self):
@@ -95,6 +107,11 @@ class Room:
         if self.reveal_timer and not self.reveal_timer.done():
             self.reveal_timer.cancel()
         self.reveal_timer = None
+
+    def cancel_ai_task(self) -> None:
+        if self.ai_task and not self.ai_task.done():
+            self.ai_task.cancel()
+        self.ai_task = None
 
 
 class RoomManager:
@@ -118,8 +135,12 @@ class RoomManager:
                 mtype = msg.get("type")
 
                 if mtype == "CREATE_ROOM" and room is None:
-                    room, side = self._create(ws)
-                    await self._send(ws, {"type": "ROOM_CREATED", "room_id": room.id, "side": side})
+                    room, side = self._create(ws, vs_ai=bool(msg.get("vs_ai", False)))
+                    await self._send(ws, {
+                        "type": "ROOM_CREATED", "room_id": room.id, "side": side, "mode": room.mode,
+                    })
+                    if room.vs_ai:
+                        await self._begin_seed_phase(room)
                 elif mtype == "JOIN_ROOM" and room is None:
                     room, side = await self._join(ws, str(msg.get("room_id", "")))
                 elif room is None:
@@ -141,10 +162,12 @@ class RoomManager:
                 await self._disconnect(room, side)
 
     # -- room setup ----------------------------------------------------------
-    def _create(self, ws: WebSocket):
+    def _create(self, ws: WebSocket, vs_ai: bool = False):
         room_id = f"{next(self._counter):04d}"
-        room = Room(room_id)
+        room = Room(room_id, vs_ai=vs_ai)
         room.players[RED] = Player(ws, RED)  # creator plays red, moves first
+        if vs_ai:
+            room.players[BLACK] = Player(None, BLACK, is_ai=True)
         self.rooms[room_id] = room
         return room, RED
 
@@ -154,12 +177,21 @@ class RoomManager:
             await self._error(ws, "room not found or already full")
             return None, None
         room.players[BLACK] = Player(ws, BLACK)
-        await self._send(ws, {"type": "ROOM_JOINED", "room_id": room.id, "side": BLACK})
+        await self._send(ws, {"type": "ROOM_JOINED", "room_id": room.id, "side": BLACK, "mode": room.mode})
         await room.send(RED, {"type": "OPPONENT_JOINED"})
+        await self._begin_seed_phase(room)
+        return room, BLACK
 
+    async def _begin_seed_phase(self, room: Room) -> None:
         # Step 1 -- server commitment: publish the hash, keep the seed secret.
         room.server_seed = generate_server_seed()
         room.server_seed_hash = commit_seed(room.server_seed)
+        for player in room.players.values():
+            if player.is_ai:
+                # The AI contributes real entropy to the same auditable shuffle.
+                # Its plaintext stays private until the common reveal phase.
+                player.seed = generate_server_seed()
+                player.seed_hash = commit_seed(player.seed)
         room.state = SEED_COMMIT
         await room.broadcast({
             "type": "SEED_COMMIT",
@@ -167,7 +199,9 @@ class RoomManager:
             "server_seed_hash": room.server_seed_hash,
             "message": "服务端已承诺种子。双方提交各自种子的 SHA-256 承诺。",
         })
-        return room, BLACK
+        for player in room.players.values():
+            if player.is_ai:
+                await room.broadcast({"type": "SEED_RECEIVED", "side": player.side, "stage": "COMMIT"})
 
     # -- seed phase 1: commitments --------------------------------------------
     async def _submit_seed_commit(self, room: Room, side: str, seed_hash: str) -> None:
@@ -193,6 +227,9 @@ class RoomManager:
                 "timeout": REVEAL_TIMEOUT,
                 "message": "双方承诺已锁定，请揭示种子明文。超时未揭示者判负。",
             })
+            for player in room.players.values():
+                if player.is_ai:
+                    await room.broadcast({"type": "SEED_RECEIVED", "side": player.side, "stage": "REVEAL"})
             room.reveal_timer = asyncio.create_task(self._reveal_timeout(room))
 
     async def _reveal_timeout(self, room: Room) -> None:
@@ -202,20 +239,25 @@ class RoomManager:
             return
         if room.state != SEED_REVEAL:
             return
-        room.state = GAME_OVER
         revealed = [s for s in SIDES if s in room.players and room.players[s].seed]
         winner = revealed[0] if len(revealed) == 1 else None
+        await self._broadcast_game_over(room, winner, "SEED_ABORT")
+
+    async def _broadcast_game_over(self, room: Room, winner: Optional[str], reason: str) -> None:
+        room.state = GAME_OVER
+        room.cancel_timer()
         await room.broadcast({
             "type": "GAME_OVER",
             "winner": winner,
-            "reason": "SEED_ABORT",
+            "reason": reason,
             "server_seed": room.server_seed,
             "server_seed_hash": room.server_seed_hash,
             "p1_seed": room.players[RED].seed,
             "p2_seed": room.players[BLACK].seed,
-            "layout": None,   # game never started -- nothing to audit
-            "captures": [],
-            "moves": [],
+            "layout": room.layout,
+            "layout_slots": [list(c) for c in ALL_DARK_SLOTS] if room.layout is not None else None,
+            "captures": room.captures,
+            "moves": room.moves,
         })
 
     # -- seed phase 2: reveal --------------------------------------------------
@@ -249,7 +291,9 @@ class RoomManager:
             "turn": RED,
             "check": None,
             "server_seed_hash": room.server_seed_hash,
+            "mode": room.mode,
         })
+        self._schedule_ai(room)
 
     # -- moves ----------------------------------------------------------------
     async def _legal_moves(self, room: Room, side: str, coord) -> None:
@@ -270,10 +314,69 @@ class RoomManager:
         except TypeError:
             await self._error(room.players[side].ws, "bad coordinates")
             return
+        if await self._apply_move(room, side, frm, to):
+            self._schedule_ai(room)
+
+    def _all_legal_moves(self, room: Room, side: str) -> List[tuple]:
+        """Build legal candidates on the server; only coordinates reach the AI."""
+        candidates = []
+        for r in range(ROWS):
+            for c in range(COLS):
+                piece = room.engine.board.get((r, c))
+                if piece is not None and room.engine.operable(piece, side):
+                    candidates.extend(((r, c), to) for to in room.engine.legal_moves((r, c), side))
+        return candidates
+
+    def _schedule_ai(self, room: Room) -> None:
+        if not room.vs_ai or room.state != PLAYING or room.engine.turn != room.ai_side:
+            return
+        room.cancel_ai_task()
+        room.ai_task = asyncio.create_task(self._ai_turn(room, room.position_version))
+
+    async def _ai_turn(self, room: Room, version: int) -> None:
+        try:
+            try:
+                await asyncio.sleep(AI_MOVE_DELAY)
+            except asyncio.CancelledError:
+                return
+            side = room.ai_side
+            if (
+                room.state != PLAYING
+                or room.position_version != version
+                or room.engine.turn != side
+            ):
+                return
+
+            candidates = self._all_legal_moves(room, side)
+            if not candidates:
+                # Normally apply_move has already adjudicated this position.
+                reason = "CHECKMATE" if room.engine.is_in_check(side) else "STALEMATE"
+                await self._broadcast_game_over(room, room.opponent_of(side), reason)
+                return
+
+            decision = choose_move(
+                room.public_board(), room.captures, candidates, side,
+                seed=f"{room.server_seed}:AI:{version}",
+            )
+            # chooser is deliberately only a heuristic: the engine remains the
+            # sole authority and validates the selected move again.
+            moved = await self._apply_move(room, side, *decision) if decision else False
+            if not moved:
+                for fallback in candidates:
+                    if fallback != decision and await self._apply_move(room, side, *fallback):
+                        break
+        finally:
+            if room.ai_task is asyncio.current_task():
+                room.ai_task = None
+
+    async def _apply_move(self, room: Room, side: str, frm, to) -> bool:
+        if room.state != PLAYING:
+            await room.send(side, {"type": "ERROR", "detail": "game is not in progress"})
+            return False
         result = room.engine.apply_move(frm, to, side)
         if not result.ok:
-            await self._error(room.players[side].ws, result.error or "illegal move")
-            return
+            await room.send(side, {"type": "ERROR", "detail": result.error or "illegal move"})
+            return False
         if result.captured:
             room.captures.append(result.captured["code"])  # chronological order
         room.moves.append({
@@ -283,6 +386,7 @@ class RoomManager:
             "flipped": result.flipped,
             "captured": result.captured["code"] if result.captured else None,
         })
+        room.position_version += 1
         # Which side is now in check (None once the game is over)?
         check = None
         if not result.game_over:
@@ -302,35 +406,25 @@ class RoomManager:
         })
         if result.game_over:
             # Reveal everything needed for local verification + replay.
-            room.state = GAME_OVER
-            await room.broadcast({
-                "type": "GAME_OVER",
-                "winner": result.winner,
-                "reason": result.reason,
-                "server_seed": room.server_seed,
-                "server_seed_hash": room.server_seed_hash,
-                "p1_seed": room.players[RED].seed,
-                "p2_seed": room.players[BLACK].seed,
-                "layout": room.layout,
-                "layout_slots": [list(c) for c in ALL_DARK_SLOTS],
-                "captures": room.captures,
-                "moves": room.moves,  # full replay history
-            })
+            await self._broadcast_game_over(room, result.winner, result.reason)
+        return True
 
     # -- teardown -------------------------------------------------------------
     async def _disconnect(self, room: Room, side: str) -> None:
         room.players.pop(side, None)
         if room.state in (PLAYING, SEED_COMMIT, SEED_REVEAL):
-            other = self.opponent_of(side)
+            other = room.opponent_of(side)
             if other in room.players:
                 await room.send(other, {"type": "OPPONENT_LEFT"})
-        if not room.players:
+        if not any(not player.is_ai for player in room.players.values()):
             room.cancel_timer()
+            room.cancel_ai_task()
             self.rooms.pop(room.id, None)
 
     @staticmethod
-    async def _send(ws: WebSocket, message: dict) -> None:
-        await ws.send_text(json.dumps(message, ensure_ascii=False))
+    async def _send(ws: Optional[WebSocket], message: dict) -> None:
+        if ws is not None:
+            await ws.send_text(json.dumps(message, ensure_ascii=False))
 
     async def _error(self, ws: WebSocket, detail: str) -> None:
         await self._send(ws, {"type": "ERROR", "detail": detail})
