@@ -22,7 +22,7 @@ A web-based Jieqi (Dark Chess, a Xiangqi variant) platform with both two-player 
 | Seed protocol | Server + both players **all commit-reveal**; refusing to reveal in time forfeits | None | None |
 | Dark-piece secrecy | True identities never leave the server; memory-reading cheats get nothing | Opaque | Often sent in plaintext or sniffable |
 | Verification | Browser-local verifier + full game replay, no trust in the client either | None | None |
-| Tech stack | FastAPI + React, 44 unit tests + three-scenario e2e | Closed source | Varies |
+| Tech stack | FastAPI + React, 55 unit tests + three-scenario e2e | Closed source | Varies |
 
 > To our knowledge, this is **the first open-source project to bring Provably Fair mechanics to Jieqi** — a mechanism previously found mainly in crypto gambling. This project goes one step further than the mainstream industry pattern by making player seeds commit-reveal as well.
 
@@ -67,6 +67,16 @@ Step 5  Verification    Post-game the server_seed is revealed; anyone recomputes
 - The chooser receives only the public board, public capture history, and legal moves produced by the rule engine — **never hidden piece identities**. Capturing a dark piece is valued by the expected material left in the public unknown pool; known captures take priority, with seeded tie-breaking.
 - The server-generated AI seed follows the same commit-reveal and three-seed shuffle protocol, so post-game verification still works. This is a fast, deterministic baseline, not a deep-search or high-strength engine.
 
+### Offline algorithm evaluation
+
+`game/belief.py` builds a belief state solely from the public board and capture log, sampling hypothetical hidden layouts without replacement for future multi-world search. `game/benchmark.py` keeps the real layout inside the harness while policies receive only public information and legal coordinates. Every deal is played twice with policy colors swapped; results include wins, score rate, game length, and per-move latency.
+
+```bash
+cd backend
+python -m app.game.benchmark --layouts 4 --opponent random --max-plies 200 --seed my-benchmark-v1
+# Use --opponent simple for a simple-AI mirror match
+```
+
 ## Run locally
 
 ```bash
@@ -87,7 +97,7 @@ For a solo game, choose “Human vs AI”. For two-player games, open two browse
 ## Tests & verification
 
 ```bash
-# Unit tests (44: fair shuffle, Jieqi rules, public-information AI, AI/PVP rooms)
+# Unit tests (55: fair shuffle, rules, public-information AI, belief sampling, benchmark)
 cd backend && pytest -q
 
 # End-to-end smoke (PVP commit-reveal + reveal-timeout forfeit + AI automatic reply)

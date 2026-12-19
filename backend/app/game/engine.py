@@ -323,6 +323,16 @@ class JieqiEngine:
         self.board.set(to, captured)
         piece.face_up = was_face_up
 
+    def all_legal_moves(self, side: str) -> List[Tuple[Coord, Coord]]:
+        """Return every fully legal ``(from, to)`` pair for ``side``."""
+        candidates: List[Tuple[Coord, Coord]] = []
+        for r in range(ROWS):
+            for c in range(COLS):
+                piece = self.board.grid[r][c]
+                if piece is not None and self.operable(piece, side):
+                    candidates.extend(((r, c), to) for to in self.legal_moves((r, c), side))
+        return candidates
+
     def has_any_move(self, side: str) -> bool:
         for r in range(ROWS):
             for c in range(COLS):

@@ -32,12 +32,16 @@ fair-jieqi/
 │   │   ├── game/board.py        # 10x9 棋盘、30 暗棋位映射、public_state() 脱敏序列化
 │   │   ├── game/engine.py       # 揭棋规则引擎（盲走/翻开/易主/相仕过河/胜负）
 │   │   ├── game/ai.py           # 只用公开信息的简单启发式 AI（暗子池期望值 + 同分随机）
+│   │   ├── game/belief.py       # 公开信息信念状态 + 无放回暗局采样（仅供搜索/实验）
+│   │   ├── game/benchmark.py    # 离线策略评测、同布局交换先后手、合法性校验与计时
 │   │   └── ws/manager.py        # 房间/人机状态机、AI 自动应手、信息隔离与广播
 │   └── tests/
 │       ├── test_fair.py         # 洗牌确定性、置换完整性、防篡改、共享向量
 │       ├── test_engine.py       # 盲走规则、翻开易主、揭棋特权、吃王/困毙
 │       ├── test_ai.py           # 公开信息池、启发式优先级、同视图异布局决策一致
 │       ├── test_ai_room.py      # 人机种子流、自动应手、断线清理与双人回归
+│       ├── test_belief.py       # 信念池/槽位一致、采样确定性、公开视图信息隔离
+│       ├── test_benchmark.py    # 策略公开输入、非法走法拒绝、成对换边与结果聚合
 │       ├── test_vectors.json    # 跨语言共享测试向量（Python 生成，JS 复算）
 │       ├── generate_vectors.py  # 重新生成向量
 │       └── e2e_smoke.py         # 双客户端 WebSocket 全流程冒烟
