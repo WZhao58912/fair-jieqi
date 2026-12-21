@@ -21,8 +21,8 @@ A web-based Jieqi (Dark Chess, a Xiangqi variant) platform with both two-player 
 | Deal transparency | **Fully committed cryptography, independently recomputable post-game** | Server black box — trust required | Server black box — trust required |
 | Seed protocol | Server + both players **all commit-reveal**; refusing to reveal in time forfeits | None | None |
 | Dark-piece secrecy | True identities never leave the server; memory-reading cheats get nothing | Opaque | Often sent in plaintext or sniffable |
-| Verification | Browser-local verifier + full game replay, no trust in the client either | None | None |
-| Tech stack | FastAPI + React, 55 unit tests + three-scenario e2e | Closed source | Varies |
+| Verification | Browser-local verifier + full game replay + permanent archive links, no trust in the client either | None | None |
+| Tech stack | FastAPI + React, 59 unit tests + three-scenario e2e | Closed source | Varies |
 
 > To our knowledge, this is **the first open-source project to bring Provably Fair mechanics to Jieqi** — a mechanism previously found mainly in crypto gambling. This project goes one step further than the mainstream industry pattern by making player seeds commit-reveal as well.
 
@@ -77,6 +77,15 @@ python -m app.game.benchmark --layouts 4 --opponent random --max-plies 200 --see
 # Use --opponent simple for a simple-AI mirror match
 ```
 
+## Game archive & permanent audit links
+
+Every properly finished game (checkmate, stalemate, or king captured) is persisted to SQLite (`games.db` by default, override with `JIEQI_DB`) and gets an 8-char short id. The game-over panel offers "Copy permanent replay/audit link" producing `/?game=<id>`:
+
+- Opening the link instantly **replays every move** and **re-verifies the deal locally** in the browser (checking all three seed commitments and the shuffle, piece by piece);
+- The archive holds everything needed for independent audit: the three seeds, commitment hashes, the 30-piece layout, moves and captures;
+- Games aborted during the seed phase (SEED_ABORT, before the deal) are not persisted;
+- Raw data is also available as JSON via `GET /api/games/<id>`.
+
 ## Run locally
 
 ```bash
@@ -97,7 +106,7 @@ For a solo game, choose “Human vs AI”. For two-player games, open two browse
 ## Tests & verification
 
 ```bash
-# Unit tests (55: fair shuffle, rules, public-information AI, belief sampling, benchmark)
+# Unit tests (59: fair shuffle, rules, public-information AI, belief sampling, benchmark, archive API)
 cd backend && pytest -q
 
 # End-to-end smoke (PVP commit-reveal + reveal-timeout forfeit + AI automatic reply)
