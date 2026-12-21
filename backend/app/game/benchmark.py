@@ -24,6 +24,7 @@ from ..core.fair import deterministic_shuffle
 from .ai import Move, PublicBoard, choose_move
 from .board import BLACK, RED, Board
 from .engine import JieqiEngine
+from .search import FixedRootSearch
 
 PolicyChooser = Callable[[PublicBoard, List[str], List[Move], str, str], Optional[Move]]
 
@@ -213,13 +214,18 @@ def main() -> None:
     parser.add_argument("--layouts", type=int, default=4, help="number of deals; each is played twice")
     parser.add_argument("--seed", default="search-ai-benchmark-v1")
     parser.add_argument("--max-plies", type=int, default=300)
-    parser.add_argument("--opponent", choices=("random", "simple"), default="random")
+    parser.add_argument("--opponent", choices=("random", "simple", "search"), default="random")
+    parser.add_argument("--worlds", type=int, default=8, help="sampled worlds per search decision")
+    parser.add_argument("--search-depth", type=int, default=2, help="search depth in half-moves")
     args = parser.parse_args()
 
-    opponent = (
-        RANDOM_POLICY if args.opponent == "random"
-        else Policy("simple-mirror", choose_move)
-    )
+    if args.opponent == "random":
+        opponent = RANDOM_POLICY
+    elif args.opponent == "simple":
+        opponent = Policy("simple-mirror", choose_move)
+    else:
+        searcher = FixedRootSearch(worlds=args.worlds, depth=args.search_depth)
+        opponent = Policy(searcher.name, searcher.choose_move)
     result = play_paired_match(
         SIMPLE_POLICY,
         opponent,

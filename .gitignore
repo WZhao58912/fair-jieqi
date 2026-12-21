@@ -15,6 +15,10 @@ dist/
 .env
 .env.*
 
+# Local game archive
+games.db
+*.db
+
 # OS / editor
 .DS_Store
 .idea/
