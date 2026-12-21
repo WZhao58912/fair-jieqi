@@ -27,17 +27,23 @@ fair-jieqi/
 │   ├── requirements.txt
 │   ├── pytest.ini
 │   ├── app/
-│   │   ├── main.py              # FastAPI 入口，/health + /ws
+│   │   ├── main.py              # FastAPI 入口：/health + /ws + /api/games/<id> 存档查询
+│   │   ├── store.py             # SQLite 对局存档（终局落库，生成永久复盘/验牌链接 ID）
 │   │   ├── core/fair.py         # 承诺方案 + SHA-256 哈希链 Fisher-Yates + 局后验证
 │   │   ├── game/board.py        # 10x9 棋盘、30 暗棋位映射、public_state() 脱敏序列化
 │   │   ├── game/engine.py       # 揭棋规则引擎（盲走/翻开/易主/相仕过河/胜负）
 │   │   ├── game/ai.py           # 只用公开信息的简单启发式 AI（暗子池期望值 + 同分随机）
+│   │   ├── game/belief.py       # 公开信息信念状态 + 无放回暗局采样（仅供搜索/实验）
+│   │   ├── game/benchmark.py    # 离线策略评测、同布局交换先后手、合法性校验与计时
 │   │   └── ws/manager.py        # 房间/人机状态机、AI 自动应手、信息隔离与广播
 │   └── tests/
 │       ├── test_fair.py         # 洗牌确定性、置换完整性、防篡改、共享向量
 │       ├── test_engine.py       # 盲走规则、翻开易主、揭棋特权、吃王/困毙
 │       ├── test_ai.py           # 公开信息池、启发式优先级、同视图异布局决策一致
 │       ├── test_ai_room.py      # 人机种子流、自动应手、断线清理与双人回归
+│       ├── test_belief.py       # 信念池/槽位一致、采样确定性、公开视图信息隔离
+│       ├── test_benchmark.py    # 策略公开输入、非法走法拒绝、成对换边与结果聚合
+│       ├── test_api.py          # 存档 API：落库、查询、404、SEED_ABORT 不入库
 │       ├── test_vectors.json    # 跨语言共享测试向量（Python 生成，JS 复算）
 │       ├── generate_vectors.py  # 重新生成向量
 │       └── e2e_smoke.py         # 双客户端 WebSocket 全流程冒烟
@@ -45,7 +51,7 @@ fair-jieqi/
     ├── package.json / vite.config.js / tailwind.config.js
     ├── check_vectors.mjs        # Node 侧 JS↔Python 一致性校验
     └── src/
-        ├── App.jsx              # 大厅 / 对局 / 独立验牌器 Tab，WebSocket 客户端
+        ├── App.jsx              # 大厅 / 对局 / 独立验牌器 Tab / 存档永久链接页，WebSocket 客户端
         ├── components/ChessBoard.jsx   # 10x9 棋盘、暗子底色区分半场、翻子动画、合法点高亮
         ├── components/FairModal.jsx    # 局内承诺展示 + 局后一键本地验牌
         └── utils/
@@ -61,7 +67,7 @@ fair-jieqi/
 | SEED_COMMIT | 生成 `server_seed`，**只**广播 `SHA-256(server_seed)`；收双方 `SHA-256(p_seed)` 承诺并校验格式 | server_seed_hash、双方承诺进度 |
 | SEED_REVEAL | 双方承诺齐后进入；校验每个揭示的 `SHA-256(p_seed)` 与承诺匹配，**超时未揭示者判负（SEED_ABORT）** | 双方 seed_hash、揭示进度、超时秒数 |
 | PLAYING | `deterministic_shuffle` → Board/Engine；走子经引擎校验 | public_board（暗子零身份信息）、LEGAL_MOVES、MOVE_RESULT（仅公布翻开/被吃子身份） |
-| GAME_OVER | 广播 `server_seed`、双方种子、完整 30 子序列与槽位顺序、失子与走子历史 | 一切验牌与复盘材料 |
+| GAME_OVER | 广播 `server_seed`、双方种子、完整 30 子序列与槽位顺序、失子与走子历史；已发牌的对局写入 SQLite 存档并附上 `game_id` | 一切验牌与复盘材料 + 永久存档链接 |
 
 关键不变式：
 1. `server_seed` 明文只在 `GAME_OVER` 消息中出现；玩家种子明文只在双方承诺锁定之后才被接受。
@@ -83,5 +89,5 @@ fair-jieqi/
 
 1. ~~防磨种子~~ ✅ 已实现：玩家种子 commit-reveal + 揭示超时判负。
 2. **断线判负**：目前对局中断线仅通知对方，可扩展为读秒后判负（与 SEED_ABORT 共用机制）。
-3. **状态持久化**：`RoomManager.rooms` 为内存字典，抽象出 `RoomStore` 接口即可平移 Redis。
+3. ~~状态持久化~~ ✅ 已实现：`store.py` 将终局对局（种子、布局、走子、失子）落库 SQLite 并生成永久验牌链接；`RoomManager.rooms` 仍驻留内存，抽象出 `RoomStore` 接口即可平移 Redis。
 4. **校验加固**：引入照面（飞将）、长打禁着与重复局面裁决，引擎层已按规则模块化拆分，新增校验只动 `engine.py`。

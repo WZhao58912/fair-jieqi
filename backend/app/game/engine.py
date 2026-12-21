@@ -243,6 +243,13 @@ class JieqiEngine:
         self.winner: Optional[str] = None
 
     # -- queries ------------------------------------------------------------
+    def clone(self) -> "JieqiEngine":
+        """Clone the complete state without sharing any mutable pieces."""
+        cloned = JieqiEngine(self.board.clone(), first=self.turn)
+        cloned.game_over = self.game_over
+        cloned.winner = self.winner
+        return cloned
+
     def operable(self, piece: Piece, side: str) -> bool:
         if piece.face_up:
             return piece.color == side
@@ -323,6 +330,16 @@ class JieqiEngine:
         self.board.set(to, captured)
         piece.face_up = was_face_up
 
+    def all_legal_moves(self, side: str) -> List[Tuple[Coord, Coord]]:
+        """Return every fully legal ``(from, to)`` pair for ``side``."""
+        candidates: List[Tuple[Coord, Coord]] = []
+        for r in range(ROWS):
+            for c in range(COLS):
+                piece = self.board.grid[r][c]
+                if piece is not None and self.operable(piece, side):
+                    candidates.extend(((r, c), to) for to in self.legal_moves((r, c), side))
+        return candidates
+
     def has_any_move(self, side: str) -> bool:
         for r in range(ROWS):
             for c in range(COLS):
@@ -333,7 +350,13 @@ class JieqiEngine:
         return False
 
     # -- mutation -----------------------------------------------------------
-    def apply_move(self, frm: Coord, to: Coord, side: str) -> MoveResult:
+    def apply_move(self, frm: Coord, to: Coord, side: str, adjudicate_opponent: bool = True) -> MoveResult:
+        """Apply a legal move, normally including opponent no-move adjudication.
+
+        Search clones may pass ``adjudicate_opponent=False`` to avoid computing
+        the opponent's move list twice. The caller must then check for zero
+        legal moves at the next node, including at a leaf, before evaluating it.
+        """
         if self.game_over:
             return MoveResult(ok=False, error="game is over")
         if side != self.turn:
@@ -372,7 +395,7 @@ class JieqiEngine:
         # victory: opponent has no legal move -- checkmate if in check,
         # stalemate otherwise; both lose immediately.
         opponent = BLACK if side == RED else RED
-        if not self.has_any_move(opponent):
+        if adjudicate_opponent and not self.has_any_move(opponent):
             self.game_over = True
             self.winner = side
             reason = "CHECKMATE" if self.is_in_check(opponent) else "STALEMATE"

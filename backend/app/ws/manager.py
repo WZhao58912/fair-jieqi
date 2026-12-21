@@ -31,8 +31,9 @@ from fastapi import WebSocket
 
 from ..core.fair import commit_seed, deterministic_shuffle, generate_server_seed
 from ..game.ai import choose_move
-from ..game.board import ALL_DARK_SLOTS, BLACK, COLS, RED, ROWS, Board
+from ..game.board import ALL_DARK_SLOTS, BLACK, RED, Board
 from ..game.engine import JieqiEngine
+from ..store import save_game
 
 LOBBY, SEED_COMMIT, SEED_REVEAL, PLAYING, GAME_OVER = (
     "LOBBY", "SEED_COMMIT", "SEED_REVEAL", "PLAYING", "GAME_OVER",
@@ -246,10 +247,30 @@ class RoomManager:
     async def _broadcast_game_over(self, room: Room, winner: Optional[str], reason: str) -> None:
         room.state = GAME_OVER
         room.cancel_timer()
+        # Archive every game that actually started (layout exists). Games
+        # aborted during seed reveal (SEED_ABORT) have no layout yet and are
+        # not persisted -- nothing to audit or replay.
+        game_id = None
+        if room.layout is not None:
+            try:
+                game_id = save_game(
+                    server_seed=room.server_seed,
+                    server_seed_hash=room.server_seed_hash,
+                    p1_seed=room.players[RED].seed,
+                    p2_seed=room.players[BLACK].seed,
+                    layout=room.layout,
+                    winner=winner,
+                    reason=reason,
+                    moves=room.moves,
+                    captures=room.captures,
+                )
+            except Exception:  # persistence must never break the live game
+                game_id = None
         await room.broadcast({
             "type": "GAME_OVER",
             "winner": winner,
             "reason": reason,
+            "game_id": game_id,
             "server_seed": room.server_seed,
             "server_seed_hash": room.server_seed_hash,
             "p1_seed": room.players[RED].seed,
@@ -319,13 +340,7 @@ class RoomManager:
 
     def _all_legal_moves(self, room: Room, side: str) -> List[tuple]:
         """Build legal candidates on the server; only coordinates reach the AI."""
-        candidates = []
-        for r in range(ROWS):
-            for c in range(COLS):
-                piece = room.engine.board.get((r, c))
-                if piece is not None and room.engine.operable(piece, side):
-                    candidates.extend(((r, c), to) for to in room.engine.legal_moves((r, c), side))
-        return candidates
+        return room.engine.all_legal_moves(side)
 
     def _schedule_ai(self, room: Room) -> None:
         if not room.vs_ai or room.state != PLAYING or room.engine.turn != room.ai_side:

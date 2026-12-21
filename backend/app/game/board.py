@@ -139,6 +139,13 @@ class Board:
         return None
 
     # -- serialization ------------------------------------------------------
+    def clone(self) -> "Board":
+        """Create an independent board for hypothetical search simulation."""
+        return Board([
+            [Piece(p.code, p.face_up, p.initial_owner) if p is not None else None for p in row]
+            for row in self.grid
+        ])
+
     def public_state(self) -> List[List[Optional[dict]]]:
         """What clients may see mid-game: dark pieces carry NO true identity."""
         out: List[List[Optional[dict]]] = []
