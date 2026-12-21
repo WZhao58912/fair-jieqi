@@ -263,8 +263,76 @@ function DemoReplay() {
   )
 }
 
+// ---- permanent archive link (?game=<id>) --------------------------------------
+// Opens a finished game straight from its permanent URL: replays every move
+// locally AND re-verifies the deal (commit-reveal + deterministic shuffle)
+// in the browser. Everything needed is public in the archive record.
+function ArchiveView({ gameId }) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+  const [verify, setVerify] = useState(null)
+
+  useEffect(() => {
+    let cancelled = false
+    fetch(`/api/games/${gameId}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(r.status === 404 ? '未找到该局对局存档' : `服务器错误（${r.status}）`)))
+      .then(async (d) => {
+        if (cancelled) return
+        setData(d)
+        setVerify(await verifyGame({
+          serverSeed: d.server_seed,
+          serverSeedHash: d.server_seed_hash,
+          p1Seed: d.p1_seed,
+          p2Seed: d.p2_seed,
+          layout: d.layout,
+        }))
+      })
+      .catch((e) => !cancelled && setError(String(e)))
+    return () => { cancelled = true }
+  }, [gameId])
+
+  const close = () => { location.href = '/' }
+
+  return (
+    <div className="min-h-screen p-6 flex flex-col items-center gap-4">
+      <h1 className="text-xl font-bold">🔗 对局存档 <span className="font-mono text-amber-300">{gameId}</span></h1>
+      {error && (
+        <div className="rounded-xl bg-red-900/50 border border-red-500 p-4 text-sm">
+          ❌ {error} <button onClick={close} className="ml-3 underline">返回首页</button>
+        </div>
+      )}
+      {!error && !data && <div className="text-slate-400">载入存档中…</div>}
+      {data && (
+        <>
+          <div className="w-full max-w-xl rounded-xl bg-slate-800 p-4 text-sm space-y-2">
+            <div>
+              🏁 {data.winner ? `${data.winner === 'RED' ? '红方' : '黑方'}获胜` : '流局'}
+              （{REASON_LABEL[data.reason] || data.reason}）· 共 {data.moves.length} 手
+              · 存档于 {new Date(data.created_at * 1000).toLocaleString()}
+            </div>
+            {verify ? (
+              <div className={`rounded-lg p-3 ${verify.ok ? 'bg-emerald-900/50 border border-emerald-500' : 'bg-red-900/50 border border-red-500'}`}>
+                <div className="font-bold mb-1">{verify.ok ? '✅ 发牌验证通过：本局洗牌确由三方种子公开导出' : '❌ 发牌验证失败'}</div>
+                {verify.steps.map((s, i) => (
+                  <div key={i} className="text-xs">{s.ok ? '✓' : '✗'} {s.name} — {s.detail}</div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-slate-400">🧮 正在本地重算验牌…</div>
+            )}
+          </div>
+          <ReplayModal open data={data} onClose={close} />
+        </>
+      )}
+    </div>
+  )
+}
+
 export default function App() {
-  const demo = new URLSearchParams(location.search).get('demo')
+  const params = new URLSearchParams(location.search)
+  const gameId = params.get('game')
+  if (gameId) return <ArchiveView gameId={gameId} />
+  const demo = params.get('demo')
   if (demo === 'replay') return <DemoReplay />
   if (demo !== null) return <DemoBoard />
   return <RealApp />
@@ -486,6 +554,18 @@ function RealApp() {
                 {phase === 'OVER' && gameOverData?.moves?.length > 0 && (
                   <button onClick={() => setReplayOpen(true)} className="w-full rounded-lg bg-amber-600 hover:bg-amber-500 py-2 font-semibold">
                     📼 复盘回放（{gameOverData.moves.length} 手）
+                  </button>
+                )}
+                {phase === 'OVER' && gameOverData?.game_id && (
+                  <button
+                    onClick={() => {
+                      const url = `${location.origin}/?game=${gameOverData.game_id}`
+                      navigator.clipboard?.writeText(url)
+                      say(`🔗 永久验牌链接已复制：${url}`)
+                    }}
+                    className="w-full rounded-lg bg-sky-700 hover:bg-sky-600 py-2 font-semibold"
+                  >
+                    🔗 复制永久复盘/验牌链接
                   </button>
                 )}
               </div>
